@@ -33,7 +33,7 @@ LABELS = {
     "net_margin": "Net profit margin",
     "opex_to_revenue": "R&D and SG&A as a share of revenue",
     "opex_to_revenue_yoy_delta": "Change in R&D and SG&A share",
-    "log_cash": "Cash scale (large-company effect)",
+    "log_cash": "Cash scale",
     "ocf_to_assets": "Operating cash flow relative to assets",
     "cash_runway_q": "Cash runway (quarters)",
     "debt_to_cash": "Debt relative to cash",

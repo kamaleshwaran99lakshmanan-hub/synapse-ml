@@ -1,0 +1,131 @@
+{
+  "model_version": "v2_180d_fin_market",
+  "target_definition": "6-month risk of a material restructuring/layoff event reported via SEC Form 8-K Item 2.05",
+  "features": [
+    "rev_yoy",
+    "rev_qoq",
+    "rev_yoy_decel",
+    "op_margin",
+    "op_margin_yoy_delta",
+    "net_margin",
+    "opex_to_revenue",
+    "opex_to_revenue_yoy_delta",
+    "log_cash",
+    "ocf_to_assets",
+    "cash_runway_q",
+    "debt_to_cash",
+    "log_assets",
+    "is_cash_burning",
+    "ret_63d",
+    "ret_126d",
+    "ret_252d",
+    "excess_63d",
+    "excess_126d",
+    "max_drawdown_126d",
+    "volatility_90d"
+  ],
+  "hyperparameters": {
+    "colsample_bytree": 0.8,
+    "learning_rate": 0.03,
+    "max_depth": 3,
+    "min_child_weight": 10,
+    "n_estimators": 200,
+    "random_state": 42,
+    "reg_lambda": 5.0,
+    "subsample": 0.8
+  },
+  "xgboost_version": "3.2.0",
+  "training": {
+    "rows": 10386,
+    "positives": 405,
+    "companies": 495,
+    "first_filed_date": "2020-01-09",
+    "last_filed_date": "2026-06-05",
+    "label_cutoff_date": "2026-12-03"
+  },
+  "validation_note": "Out-of-sample metrics come from expanding-window splits, not the final fit.",
+  "validation": [
+    {
+      "test_year": 2023,
+      "n": 1761,
+      "positives": 86,
+      "roc_auc": 0.7150538007636238,
+      "roc_auc_ci95": [
+        0.6649820903392825,
+        0.7657698784077438
+      ],
+      "pr_auc": 0.09025469674480222,
+      "brier_raw": 0.04631270468235016,
+      "top20_lift": 1.861522198731501
+    },
+    {
+      "test_year": 2024,
+      "n": 1807,
+      "positives": 70,
+      "roc_auc": 0.6801546179784521,
+      "roc_auc_ci95": [
+        0.6093981575893633,
+        0.7510825859692254
+      ],
+      "pr_auc": 0.10052283333691309,
+      "brier_raw": 0.03667411580681801,
+      "top20_lift": 2.216739216462208
+    },
+    {
+      "test_year": 2025,
+      "n": 2815,
+      "positives": 111,
+      "roc_auc": 0.8168679034063651,
+      "roc_auc_ci95": [
+        0.7719043494735827,
+        0.857516092326711
+      ],
+      "pr_auc": 0.17045444625527162,
+      "brier_raw": 0.035297345370054245,
+      "top20_lift": 3.1981981981981984
+    }
+  ],
+  "calibration": {
+    "method": "none",
+    "a": 1.0,
+    "b": 0.0,
+    "check_2025_brier_raw": 0.035297345370054245,
+    "check_2025_brier_platt": 0.03557940199971199
+  },
+  "risk_tiers": {
+    "labels": [
+      "Low",
+      "Moderate",
+      "Elevated",
+      "High"
+    ],
+    "cutoffs": [
+      0.01559341959655285,
+      0.025515777990221977,
+      0.04744195193052293
+    ],
+    "basis": "40th/60th/80th percentiles of pooled out-of-sample probabilities",
+    "observed_event_rate": {
+      "Low": {
+        "n": 2553,
+        "events": 35,
+        "rate": 0.013709361535448493
+      },
+      "Moderate": {
+        "n": 1277,
+        "events": 33,
+        "rate": 0.025841816758026624
+      },
+      "Elevated": {
+        "n": 1276,
+        "events": 69,
+        "rate": 0.054075235109717866
+      },
+      "High": {
+        "n": 1277,
+        "events": 130,
+        "rate": 0.10180109631949882
+      }
+    }
+  }
+}

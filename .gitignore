@@ -5,3 +5,4 @@ __pycache__/
 data/raw/
 .DS_Store
 .env
+data/cache/

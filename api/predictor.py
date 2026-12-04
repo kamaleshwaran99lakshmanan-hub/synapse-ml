@@ -1,7 +1,6 @@
 """Live scoring with the 180-day fin+market model."""
 import json
 import logging
-import re
 from pathlib import Path
 
 import numpy as np
@@ -11,7 +10,7 @@ import xgboost as xgb
 from api import live_data
 from features.fin_market import (MIN_PRICE_DAYS, fact_tables, financial_features, market_features,
                                   periodic_filings)
-from scrapers.sec_scraper import PANIC_WORDS, SECScraper
+from scrapers.sec_scraper import SECScraper
 
 log = logging.getLogger(__name__)
 MODEL_DIR = Path(__file__).resolve().parent.parent / "models" / "v2_180d"
@@ -241,33 +240,6 @@ def score(row):
     return raw, tier, drivers
 
 
-def dashboard_signals(cik, subs, warnings):
-    """Context the dashboard displays. None of it feeds the model."""
-    out = {"ceo_panic_words": 0, "panic_words": [], "panic_word_frequencies": {},
-           "fed_interest_rate": 4.25, "nasdaq_trend": 0.10}
-    try:
-        recent = subs["filings"]["recent"]
-        accession = next(a for f, a in zip(recent["form"], recent["accessionNumber"]) if f == "10-K")
-        text = live_data.filing_text(cik, accession).lower()
-        counts = {p.replace(r"\b", ""): len(re.findall(p, text)) for p in PANIC_WORDS}
-        counts = {w: n for w, n in counts.items() if n}
-        out.update(ceo_panic_words=sum(counts.values()), panic_words=list(counts), panic_word_frequencies=counts)
-    except Exception as e:
-        log.warning("Filing language unavailable: %s", e)
-        warnings.append("Filing language counts are unavailable and shown as zero.")
-    try:
-        out["fed_interest_rate"] = round(live_data.fred_latest("FEDFUNDS"), 2)
-    except Exception:
-        warnings.append("Fed rate unavailable; a fixed fallback value is shown.")
-    try:
-        start = str((pd.Timestamp.today() - pd.Timedelta(days=365)).date())
-        ndx = live_data.price_history("^NDX", start)
-        out["nasdaq_trend"] = round(float(ndx.iloc[-1] / ndx.iloc[0] - 1), 2)
-    except Exception:
-        warnings.append("Nasdaq trend unavailable; a fixed fallback value is shown.")
-    return out
-
-
 def predict(text):
     try:
         resolver = Resolver(live_data.company_tickers())
@@ -291,7 +263,6 @@ def predict(text):
         missing = [c for c in row.columns if pd.isna(row[c].iloc[0])]
         if missing:
             warnings.append(f"Missing financial inputs: {', '.join(LABELS[c] for c in missing)}.")
-        signals = dashboard_signals(cik, subs, warnings)
     except live_data.ConfigError as e:
         raise PredictionError(503, "server_not_configured", str(e))
     except live_data.UpstreamError as e:
@@ -304,7 +275,9 @@ def predict(text):
         "fiscal_year_analyzed": filing.reportDate[:4],
         "layoff_probability": round(probability, 4),
         "risk_assessment": LEGACY_RISK[tier],
-        "intelligence_signals": signals,
+        # Retired signals: the keys remain for older clients, with no values.
+        "intelligence_signals": {"ceo_panic_words": None, "panic_words": [], "panic_word_frequencies": {},
+                                 "fed_interest_rate": None, "nasdaq_trend": None},
         # New fields
         "probability_180d": round(probability, 4),
         "risk_tier": tier,

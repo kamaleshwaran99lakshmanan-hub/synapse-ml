@@ -1,4 +1,4 @@
-"""Live smoke test (real SEC, Yahoo and FRED). Needs SEC_USER_AGENT.
+"""Live smoke test (real SEC and Yahoo). Needs SEC_USER_AGENT.
 
 Run: SEC_USER_AGENT="app you@example.com" python -m tests.smoke_live MSFT SNAP NET
 """

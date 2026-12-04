@@ -1,4 +1,4 @@
-"""Cached, rate-limited live data for inference: SEC EDGAR, yfinance and FRED."""
+"""Cached, rate-limited live data for inference: SEC EDGAR and yfinance."""
 import io
 import json
 import os
@@ -13,7 +13,6 @@ import requests
 CACHE = Path(os.environ.get("LIVE_CACHE_DIR", Path(__file__).resolve().parent.parent / "data/cache/live"))
 TICKER_TTL = 24 * 3600
 SHORT_TTL = 3600
-DOCUMENT_TTL = 30 * 24 * 3600
 MIN_INTERVAL = 1 / 7
 
 _lock = threading.Lock()
@@ -106,19 +105,3 @@ def price_history(ticker, start):
 
     text = _cached(f"prices/{ticker}_{start}.csv", SHORT_TTL, fetch)
     return pd.read_csv(io.StringIO(text), index_col="date", parse_dates=True)["close"]
-
-
-def filing_text(cik, accession):
-    url = (f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/"
-           f"{accession.replace('-', '')}/{accession}.txt")
-    return _cached(f"filings/{accession}.txt", DOCUMENT_TTL, lambda: _sec_get(url)[:500000])
-
-
-def fred_latest(series):
-    def fetch():
-        r = requests.get(f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series}", timeout=15)
-        r.raise_for_status()
-        return r.text
-
-    d = pd.read_csv(io.StringIO(_cached(f"fred/{series}.csv", SHORT_TTL, fetch)))
-    return float(pd.to_numeric(d.iloc[:, 1], errors="coerce").dropna().iloc[-1])

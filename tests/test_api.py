@@ -49,8 +49,6 @@ class ApiTest(unittest.TestCase):
             "submissions": lambda cik: submissions(),
             "company_facts": lambda cik: facts(),
             "price_history": lambda ticker, start: prices(),
-            "filing_text": lambda cik, acc: "restructuring and severance, more restructuring",
-            "fred_latest": lambda series: 3.5,
         }
 
     def post(self, ticker="TEST", **overrides):
@@ -71,7 +69,8 @@ class ApiTest(unittest.TestCase):
             self.assertIn(key, body)
         self.assertEqual(set(body["intelligence_signals"]), {
             "ceo_panic_words", "panic_words", "panic_word_frequencies", "fed_interest_rate", "nasdaq_trend"})
-        self.assertEqual(body["intelligence_signals"]["ceo_panic_words"], 3)
+        self.assertIsNone(body["intelligence_signals"]["fed_interest_rate"])
+        self.assertIsNone(body["intelligence_signals"]["ceo_panic_words"])
         self.assertIn(body["risk_assessment"], {"Low Risk", "Medium Risk", "High Risk"})
         self.assertIn(body["risk_tier"], {"Low", "Moderate", "Elevated", "High"})
         self.assertEqual(body["layoff_probability"], body["probability_180d"])
@@ -205,16 +204,17 @@ class ApiTest(unittest.TestCase):
             with self.subTest(name):
                 self.assert_error(self.post(**{name: down}), 503, "upstream_unavailable")
 
-    def test_optional_signal_failure_still_predicts(self):
-        def down(*args):
-            raise RuntimeError("down")
-        r = self.post(fred_latest=down, filing_text=down)
-        self.assertEqual(r.status_code, 200, r.text)
+    def test_only_model_inputs_are_fetched(self):
+        symbols = []
+        def record(ticker, start):
+            symbols.append(ticker)
+            return prices()
+        r = self.post(price_history=record)
+        self.assertEqual(symbols, ["TEST", "QQQ"])
         warnings = " ".join(r.json()["warnings"])
-        self.assertIn("Filing language", warnings)
-        self.assertIn("Fed rate", warnings)
         self.assertIn("Debt relative to cash", warnings)  # the mock reports no debt
         self.assertNotIn("debt_to_cash", warnings)
+        self.assertFalse(hasattr(live_data, "fred_latest") or hasattr(live_data, "filing_text"))
 
     def test_missing_user_agent_is_reported_not_500(self):
         with mock.patch.dict("os.environ", {}, clear=True), \

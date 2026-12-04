@@ -81,7 +81,7 @@ class DatasetBuilder:
         try:
             url = "https://fred.stlouisfed.org/graph/fredgraph.csv?id=FEDFUNDS"
             macro_df = pd.read_csv(url)
-            macro_df['year'] = pd.to_datetime(macro_df['DATE']).dt.year
+            macro_df['year'] = pd.to_datetime(macro_df.iloc[:, 0]).dt.year
             macro_df['FEDFUNDS'] = pd.to_numeric(macro_df['FEDFUNDS'], errors='coerce')
             annual_rates = macro_df.groupby('year')['FEDFUNDS'].mean().reset_index()
             annual_rates.rename(columns={'year': 'fiscal_year_match', 'FEDFUNDS': 'macro_interest_rate'}, inplace=True)

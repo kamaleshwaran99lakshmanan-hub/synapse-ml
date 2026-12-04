@@ -17,5 +17,10 @@ for ticker in sys.argv[1:] or ["MSFT", "SNAP", "NET", "INTC", "ZZZZQ"]:
         continue
     print(f"{ticker:6} p180={body['probability_180d']:.3f} {body['risk_tier']:8} "
           f"filed={body['as_of_filing_date']} warnings={body['warnings']}")
+    b = body["benchmark"]
+    print(f"         percentile={b['percentile']} relative_to_avg={b['relative_to_avg']}x")
+    for h in body["history"]:
+        print(f"         {h['quarter']} filed {h['filing_date']} p={h['probability_180d']:.3f} "
+              f"{h['risk_tier']}{'  <- current' if h['is_current'] else ''}")
     for d in body["top_drivers"]:
         print(f"         {d['label']}: {d['display_value']} ({d['direction']})")

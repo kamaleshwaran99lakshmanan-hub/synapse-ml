@@ -25,17 +25,18 @@ def submissions(forms=("10-Q", "10-K"), filed=FILED):
 def facts():
     end = FILED - pd.Timedelta(days=30)
     day = lambda d: str(d.date())
-    quarters = [end - pd.Timedelta(days=round(91.31 * i)) for i in range(6)]
+    quarters = [end - pd.Timedelta(days=round(91.31 * i)) for i in range(20)]
     flow = lambda v: {"units": {"USD": [{"start": day(q - pd.Timedelta(days=90)), "end": day(q),
-                                         "val": v, "filed": day(FILED)} for q in quarters]}}
-    instant = lambda v: {"units": {"USD": [{"end": day(end), "val": v, "filed": day(FILED)}]}}
+                                         "val": v, "filed": day(q + pd.Timedelta(days=30))} for q in quarters]}}
+    instant = lambda v: {"units": {"USD": [{"end": day(q), "val": v, "filed": day(q + pd.Timedelta(days=30))}
+                                           for q in quarters]}}
     return {"facts": {"us-gaap": {
         "Revenues": flow(100), "OperatingIncomeLoss": flow(10), "NetIncomeLoss": flow(8),
         "NetCashProvidedByUsedInOperatingActivities": flow(12), "ResearchAndDevelopmentExpense": flow(20),
         "Assets": instant(1000), "CashAndCashEquivalentsAtCarryingValue": instant(200)}}}
 
 
-def prices(days=500):
+def prices(days=1300):
     index = pd.bdate_range(end=FILED, periods=days)
     return pd.Series(np.linspace(50, 80, days), index=index, name="close")
 
@@ -105,8 +106,10 @@ class ApiTest(unittest.TestCase):
         self.assertIsInstance(b["percentile"], int)
         self.assertEqual(len(saved["percentiles"]), 101)
         self.assertEqual(saved["percentiles"], sorted(saved["percentiles"]))
-        self.assertEqual(list(b["tier_cutoffs"]), ["Low", "Moderate", "Elevated", "High"])
-        self.assertEqual(list(b["tier_cutoffs"].values())[1:], predictor.METADATA["risk_tiers"]["cutoffs"])
+        self.assertEqual(list(b["tier_cutoffs"]), ["Low", "Moderate", "Elevated", "High",
+                                                   "low_max", "moderate_max", "elevated_max"])
+        self.assertEqual(b["tier_cutoffs"]["low_max"], b["tier_cutoffs"]["Moderate"])
+        self.assertEqual(list(b["tier_cutoffs"].values())[4:], predictor.METADATA["risk_tiers"]["cutoffs"])
         self.assertEqual(len(b["distribution_curve"]), 30)
         self.assertTrue(all(p["y"] >= 0 for p in b["distribution_curve"]))
         self.assertEqual(predictor.benchmark(0.0)["percentile"], 0)
@@ -122,6 +125,54 @@ class ApiTest(unittest.TestCase):
         self.assertTrue(all(d["value"] is not None for d in drivers))
         all_missing = pd.DataFrame([[np.nan] * len(names)], columns=names)
         self.assertEqual(len(predictor.score(all_missing)[2]), 5)
+
+    def history_for(self, days_of_prices=1300, count=16):
+        r = self.post(submissions=lambda cik: submissions(forms=("10-Q",) * count),
+                      price_history=lambda t, s: prices(days_of_prices))
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
+
+    def test_history(self):
+        body = self.history_for()
+        h = body["history"]
+        self.assertEqual(len(h), 12)
+        self.assertEqual([p["filing_date"] for p in h], sorted(p["filing_date"] for p in h))
+        self.assertEqual([p["is_current"] for p in h], [False] * 11 + [True])
+        self.assertEqual(h[-1]["probability_180d"], body["probability_180d"])
+        self.assertEqual(h[-1]["risk_tier"], body["risk_tier"])
+        self.assertEqual(set(h[0]), {"filing_date", "quarter", "probability_180d", "risk_tier", "is_current"})
+
+    def test_history_is_shorter_for_newer_companies(self):
+        h = self.history_for(days_of_prices=400)["history"]
+        self.assertTrue(1 <= len(h) < 5, len(h))
+        self.assertTrue(h[-1]["is_current"])
+
+    def test_history_has_no_lookahead(self):
+        full = self.history_for()["history"]
+        cutoff = pd.Timestamp(full[5]["filing_date"])
+        frames = []
+        for changed in (False, True):
+            def altered_prices(ticker, start):
+                p = prices()
+                if changed and ticker == "TEST":
+                    p[p.index > cutoff] *= 0.2
+                return p
+            def altered_facts(cik):
+                f = facts()
+                if changed:
+                    for concept in f["facts"]["us-gaap"].values():
+                        for e in concept["units"]["USD"]:
+                            if pd.Timestamp(e["filed"]) > cutoff:
+                                e["val"] *= 7
+                return f
+            r = self.post(submissions=lambda cik: submissions(forms=("10-Q",) * 16),
+                          price_history=altered_prices, company_facts=altered_facts)
+            frames.append(r.json()["history"][:6])
+        self.assertEqual(frames[0], frames[1])
+
+    def test_calendar_quarter(self):
+        self.assertEqual(predictor.calendar_quarter("2026-09-30"), "Q3 2026")
+        self.assertEqual(predictor.calendar_quarter("2026-01-01"), "Q4 2025")
 
     def test_unknown_ticker(self):
         self.assert_error(self.post("ZZZZQ"), 404, "company_not_found")

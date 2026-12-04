@@ -20,7 +20,9 @@ BOOSTER = xgb.Booster()
 BOOSTER.load_model(str(MODEL_DIR / "xgb_180d_fin_market.json"))
 
 MAX_FILING_AGE_DAYS = 200
-PRICE_LOOKBACK_DAYS = 800
+PRICE_LOOKBACK_DAYS = 5 * 365 + 2
+HISTORY_MAX_FILINGS = 12
+HISTORY_MAX_AGE_DAYS = 3 * 365 + 10
 # The frontend styles exactly these three strings.
 LEGACY_RISK = {"Low": "Low Risk", "Moderate": "Medium Risk", "Elevated": "Medium Risk", "High": "High Risk"}
 TRAINING_SIC = [(7370, 7379), (3674, 3674), (3570, 3579), (4812, 4899), (5961, 5961)]
@@ -104,31 +106,20 @@ class Resolver:
             self._company_map[v["title"].upper()] = ticker
 
 
-def latest_periodic_filing(subs, cik):
+def recent_periodic_filings(subs, cik):
+    """10-K/10-Q filings oldest to newest, selected the same way as in training."""
     recent = ((subs or {}).get("filings") or {}).get("recent") or {}
     cols = ["form", "filingDate", "reportDate", "accessionNumber"]
     f = pd.DataFrame({c: pd.Series(recent.get(c) or [], dtype=object) for c in cols})
     if f.empty:
-        return None
+        return f
     f = periodic_filings(f.fillna("").assign(cik=cik))
-    f = f[(f.reportDate != "") & (f.filingDate != "")]
-    return None if f.empty else f.sort_values("filingDate").iloc[-1]
+    return f[(f.reportDate != "") & (f.filingDate != "")].sort_values("filingDate")
 
 
-def build_features(cik, ticker, subs, today=None):
-    """The model's inputs as of the latest 10-K/10-Q filing date."""
-    today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
-    filing = latest_periodic_filing(subs, cik)
-    if filing is None:
-        raise PredictionError(422, "no_us_periodic_filings",
-                              "No 10-K or 10-Q found. Private and most non-US companies are not supported.")
-    filed, period_end = pd.Timestamp(filing.filingDate), pd.Timestamp(filing.reportDate)
-    if (today - filed).days > MAX_FILING_AGE_DAYS:
-        raise PredictionError(422, "stale_filing", f"Latest 10-K/10-Q is from {filed.date()}, too old to score.")
-
-    start = str((filed - pd.Timedelta(days=PRICE_LOOKBACK_DAYS)).date())
-    close = live_data.price_history(ticker, start)
-    bench = live_data.price_history("QQQ", start)
+def point_in_time(tables, close, bench, filing):
+    """Model inputs using only what existed on the filing date."""
+    filed = pd.Timestamp(filing.filingDate)
     days = int((close.index <= filed).sum())
     if days < MIN_PRICE_DAYS:
         raise PredictionError(422, "insufficient_price_history",
@@ -139,15 +130,80 @@ def build_features(cik, ticker, subs, today=None):
     market.pop("max_price_date")
     if any(pd.isna(v) for v in market.values()):
         raise PredictionError(503, "incomplete_price_data", "Market features could not be computed.")
-
-    facts = live_data.company_facts(cik)
-    financial = financial_features(fact_tables(facts), filed, period_end)
+    financial = financial_features(tables, filed, pd.Timestamp(filing.reportDate))
     if pd.isna(financial["log_assets"]) and pd.isna(financial["rev_yoy"]):
         raise PredictionError(422, "financials_unavailable",
-                              "SEC has no usable US-GAAP figures for the latest filing yet.")
+                              "SEC has no usable US-GAAP figures for this filing yet.")
     values = {**financial, **market}
-    row = pd.DataFrame([[values[c] for c in METADATA["features"]]], columns=METADATA["features"], dtype=float)
-    return row, filing
+    return [values[c] for c in METADATA["features"]]
+
+
+def build_history(cik, ticker, subs, today=None):
+    """
+    Feature rows for recent quarterly filings, oldest to newest. The last row is the
+    current filing and must be valid; older quarters that cannot be built are left out.
+    """
+    today = pd.Timestamp(today) if today is not None else pd.Timestamp.today().normalize()
+    filings = recent_periodic_filings(subs, cik)
+    if filings.empty:
+        raise PredictionError(422, "no_us_periodic_filings",
+                              "No 10-K or 10-Q found. Private and most non-US companies are not supported.")
+    current = filings.iloc[-1]
+    filed = pd.Timestamp(current.filingDate)
+    if (today - filed).days > MAX_FILING_AGE_DAYS:
+        raise PredictionError(422, "stale_filing", f"Latest 10-K/10-Q is from {filed.date()}, too old to score.")
+
+    start = str((filed - pd.Timedelta(days=PRICE_LOOKBACK_DAYS)).date())
+    close = live_data.price_history(ticker, start)
+    bench = live_data.price_history("QQQ", start)
+    tables = fact_tables(live_data.company_facts(cik))
+    latest_row = point_in_time(tables, close, bench, current)
+
+    rows, used = [], []
+    oldest = str((filed - pd.Timedelta(days=HISTORY_MAX_AGE_DAYS)).date())
+    earlier = filings.iloc[:-1]
+    for _, filing in earlier[earlier.filingDate >= oldest].tail(HISTORY_MAX_FILINGS - 1).iterrows():
+        try:
+            rows.append(point_in_time(tables, close, bench, filing))
+            used.append(filing)
+        except PredictionError as e:
+            log.info("History skips %s filed %s: %s", ticker, filing.filingDate, e.code)
+    frame = pd.DataFrame(rows + [latest_row], columns=METADATA["features"], dtype=float)
+    return frame, used + [current]
+
+
+def build_features(cik, ticker, subs, today=None):
+    """The model's inputs as of the latest 10-K/10-Q filing date."""
+    frame, filings = build_history(cik, ticker, subs, today)
+    return frame.tail(1).reset_index(drop=True), filings[-1]
+
+
+def probabilities(frame):
+    """Scores for many rows in one batch."""
+    p = BOOSTER.predict(xgb.DMatrix(frame)).astype(float)
+    cal = METADATA["calibration"]
+    if cal["method"] == "platt":
+        p = np.clip(p, 1e-6, 1 - 1e-6)
+        p = 1 / (1 + np.exp(-(cal["a"] * np.log(p / (1 - p)) + cal["b"])))
+    return p
+
+
+def risk_tier(probability):
+    tiers = METADATA["risk_tiers"]
+    return tiers["labels"][int(np.searchsorted(tiers["cutoffs"], probability, side="right"))]
+
+
+def calendar_quarter(report_date):
+    """Calendar quarter covering most of the reported period, e.g. "Q3 2026"."""
+    middle = pd.Timestamp(report_date) - pd.Timedelta(days=45)
+    return f"Q{middle.quarter} {middle.year}"
+
+
+def history_points(frame, filings):
+    return [{"filing_date": f.filingDate, "quarter": calendar_quarter(f.reportDate),
+             "probability_180d": round(float(p), 4), "risk_tier": risk_tier(p),
+             "is_current": i == len(filings) - 1}
+            for i, (f, p) in enumerate(zip(filings, probabilities(frame)))]
 
 
 def benchmark(probability):
@@ -158,20 +214,18 @@ def benchmark(probability):
         "percentile": min(max(below, 0), 100),
         "relative_to_avg": round(probability / b["base_rate"], 1),
         "base_rate": b["base_rate"],
-        "tier_cutoffs": b["tier_cutoffs"],
+        # low_max etc. are exclusive upper bounds; the capitalised keys are lower bounds.
+        "tier_cutoffs": {**b["tier_cutoffs"],
+                         **dict(zip(("low_max", "moderate_max", "elevated_max"),
+                                    METADATA["risk_tiers"]["cutoffs"]))},
         "distribution_curve": b["distribution_curve"],
     }
 
 
 def score(row):
     data = xgb.DMatrix(row)
-    raw = float(BOOSTER.predict(data)[0])
-    cal = METADATA["calibration"]
-    if cal["method"] == "platt":
-        p = np.clip(raw, 1e-6, 1 - 1e-6)
-        raw = float(1 / (1 + np.exp(-(cal["a"] * np.log(p / (1 - p)) + cal["b"]))))
-    tiers = METADATA["risk_tiers"]
-    tier = tiers["labels"][int(np.searchsorted(tiers["cutoffs"], raw, side="right"))]
+    raw = float(probabilities(row)[0])
+    tier = risk_tier(raw)
     contributions = BOOSTER.predict(data, pred_contribs=True)[0][:-1]
     drivers = []
     order = np.argsort(-np.abs(contributions))
@@ -226,8 +280,10 @@ def predict(text):
             raise PredictionError(404, "company_not_found", "SEC has no filing record for this company.")
         # Training priced each company with its primary SEC ticker, so do the same.
         primary = (subs.get("tickers") or [ticker])[0]
-        row, filing = build_features(cik, primary, subs)
+        frame, filings = build_history(cik, primary, subs)
+        row, filing = frame.tail(1).reset_index(drop=True), filings[-1]
         probability, tier, drivers = score(row)
+        history = history_points(frame, filings)
         warnings = []
         sic = int(subs.get("sic") or 0)
         if not any(lo <= sic <= hi for lo, hi in TRAINING_SIC):
@@ -258,4 +314,7 @@ def predict(text):
         "target_definition": METADATA["target_definition"],
         "warnings": warnings,
         "benchmark": benchmark(probability),
+        "history": history,
+        "history_note": ("Past quarters are re-scored with today's model, which was trained on data that "
+                         "includes them. They show the trend, not how accurate past predictions were."),
     }

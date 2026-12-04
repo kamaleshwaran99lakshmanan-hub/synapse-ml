@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import xgboost as xgb
+from scipy.stats import gaussian_kde
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score
 
@@ -37,6 +38,25 @@ def platt(p, y):
 
 def apply(p, a, b):
     return 1 / (1 + np.exp(-(a * logit(p)[:, 0] + b)))
+
+
+def benchmark(p, y, cutoffs):
+    """Reference distribution of out-of-sample predictions, for context in the API."""
+    p = np.clip(p, 1e-6, 1.0)
+    # Probabilities are heavily skewed: estimate density in log space, then convert back to p.
+    kde = gaussian_kde(np.log(p))
+    x = np.geomspace(p.min(), p.max(), 30)
+    density = kde(np.log(x)) / x
+    return {
+        "basis": "pooled out-of-sample predictions, test years 2023-2025, priced companies",
+        "n": len(p),
+        "base_rate": float(np.mean(y)),
+        "base_rate_definition": "observed 180-day event rate",
+        "mean_predicted": float(np.mean(p)),
+        "tier_cutoffs": dict(zip(TIERS, [0.0, *cutoffs])),  # inclusive lower bound of each tier
+        "percentiles": [float(v) for v in np.quantile(p, np.linspace(0, 1, 101))],
+        "distribution_curve": [{"x": round(float(a), 6), "y": round(float(b), 4)} for a, b in zip(x, density)],
+    }
 
 
 def main():
@@ -93,6 +113,7 @@ def main():
                                                    "events": int(rates.loc[t, "sum"]),
                                                    "rate": float(rates.loc[t, "mean"])} for t in TIERS}},
     }
+    metadata["benchmark"] = benchmark(oos.cal.to_numpy(), oos.y.to_numpy(), cutoffs)
     # Label cutoff is the real data cutoff recorded by the build, not an estimate.
     filings = pd.read_parquet(ROOT / "data/processed/universe_filings_v3.parquet", columns=["filingDate"])
     metadata["training"]["label_cutoff_date"] = str(filings.filingDate.max())

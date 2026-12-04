@@ -97,6 +97,32 @@ class ApiTest(unittest.TestCase):
             if d["feature"].startswith("log_"):
                 self.assertTrue(d["display_value"].startswith("$"))
 
+    def test_benchmark(self):
+        body = self.post().json()
+        b, saved = body["benchmark"], predictor.METADATA["benchmark"]
+        self.assertEqual(set(b), {"percentile", "relative_to_avg", "base_rate", "tier_cutoffs",
+                                  "distribution_curve"})
+        self.assertIsInstance(b["percentile"], int)
+        self.assertEqual(len(saved["percentiles"]), 101)
+        self.assertEqual(saved["percentiles"], sorted(saved["percentiles"]))
+        self.assertEqual(list(b["tier_cutoffs"]), ["Low", "Moderate", "Elevated", "High"])
+        self.assertEqual(list(b["tier_cutoffs"].values())[1:], predictor.METADATA["risk_tiers"]["cutoffs"])
+        self.assertEqual(len(b["distribution_curve"]), 30)
+        self.assertTrue(all(p["y"] >= 0 for p in b["distribution_curve"]))
+        self.assertEqual(predictor.benchmark(0.0)["percentile"], 0)
+        self.assertEqual(predictor.benchmark(1.0)["percentile"], 100)
+        self.assertEqual(predictor.benchmark(saved["percentiles"][50])["percentile"], 50)
+        self.assertEqual(predictor.benchmark(saved["base_rate"] * 2)["relative_to_avg"], 2.0)
+
+    def test_unreported_features_are_not_drivers(self):
+        names = predictor.METADATA["features"]
+        row = pd.DataFrame([[np.nan] * 14 + [0.1] * 7], columns=names)
+        drivers = predictor.score(row)[2]
+        self.assertEqual(len(drivers), 5)
+        self.assertTrue(all(d["value"] is not None for d in drivers))
+        all_missing = pd.DataFrame([[np.nan] * len(names)], columns=names)
+        self.assertEqual(len(predictor.score(all_missing)[2]), 5)
+
     def test_unknown_ticker(self):
         self.assert_error(self.post("ZZZZQ"), 404, "company_not_found")
 
@@ -136,7 +162,8 @@ class ApiTest(unittest.TestCase):
         warnings = " ".join(r.json()["warnings"])
         self.assertIn("Filing language", warnings)
         self.assertIn("Fed rate", warnings)
-        self.assertIn("debt_to_cash", warnings)  # the mock reports no debt
+        self.assertIn("Debt relative to cash", warnings)  # the mock reports no debt
+        self.assertNotIn("debt_to_cash", warnings)
 
     def test_missing_user_agent_is_reported_not_500(self):
         with mock.patch.dict("os.environ", {}, clear=True), \

@@ -150,6 +150,19 @@ def build_features(cik, ticker, subs, today=None):
     return row, filing
 
 
+def benchmark(probability):
+    """Where this score sits among past out-of-sample scores."""
+    b = METADATA["benchmark"]
+    below = int(np.searchsorted(b["percentiles"], probability, side="right")) - 1
+    return {
+        "percentile": min(max(below, 0), 100),
+        "relative_to_avg": round(probability / b["base_rate"], 1),
+        "base_rate": b["base_rate"],
+        "tier_cutoffs": b["tier_cutoffs"],
+        "distribution_curve": b["distribution_curve"],
+    }
+
+
 def score(row):
     data = xgb.DMatrix(row)
     raw = float(BOOSTER.predict(data)[0])
@@ -161,7 +174,9 @@ def score(row):
     tier = tiers["labels"][int(np.searchsorted(tiers["cutoffs"], raw, side="right"))]
     contributions = BOOSTER.predict(data, pred_contribs=True)[0][:-1]
     drivers = []
-    for i in np.argsort(-np.abs(contributions))[:5]:
+    order = np.argsort(-np.abs(contributions))
+    reported = [i for i in order if not pd.isna(row.iloc[0, i])]
+    for i in (reported or order)[:5]:
         name = METADATA["features"][i]
         value = row.iloc[0, i]
         drivers.append({"feature": name, "label": LABELS[name],
@@ -219,7 +234,7 @@ def predict(text):
             warnings.append("Outside the tech sectors the model was trained on; treat this score with caution.")
         missing = [c for c in row.columns if pd.isna(row[c].iloc[0])]
         if missing:
-            warnings.append(f"Missing financial inputs: {', '.join(missing)}.")
+            warnings.append(f"Missing financial inputs: {', '.join(LABELS[c] for c in missing)}.")
         signals = dashboard_signals(cik, subs, warnings)
     except live_data.ConfigError as e:
         raise PredictionError(503, "server_not_configured", str(e))
@@ -242,4 +257,5 @@ def predict(text):
         "model_version": METADATA["model_version"],
         "target_definition": METADATA["target_definition"],
         "warnings": warnings,
+        "benchmark": benchmark(probability),
     }
